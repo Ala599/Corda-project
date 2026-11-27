@@ -75,3 +75,16 @@ docs/virtualenv/
 
 # if you use the installQuasar task
 lib
+# Medical project - generated storage
+pseudonymisation/storage/
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.examplepseudonymisation/storage/
