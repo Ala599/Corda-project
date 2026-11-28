@@ -88,3 +88,49 @@ def history(case_id: str):
     if not events:
         raise HTTPException(status_code=404, detail="Unknown case")
     return {"case_id": case_id, "events": events}
+
+
+import json
+import re
+
+SAFE_ID = re.compile(r"^[A-Za-z0-9-]+$")
+
+
+@app.get("/cases/{case_id}/artifacts/{artifact_id}")
+def get_artifact(case_id: str, artifact_id: str):
+    # Strict identifiers: no path traversal such as ../
+    if not SAFE_ID.match(case_id) or not SAFE_ID.match(artifact_id):
+        raise HTTPException(status_code=400, detail="Invalid identifier")
+    path = STORAGE / case_id / f"{artifact_id}.json"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Artifact file missing")
+    data = path.read_bytes()
+    return {
+        "case_id": case_id,
+        "artifact_id": artifact_id,
+        "recomputed_hash": hashlib.sha256(data).hexdigest(),
+        "content": json.loads(data),
+    }
+
+
+import json
+import re
+
+SAFE_ID = re.compile(r"^[A-Za-z0-9-]+$")
+
+
+@app.get("/cases/{case_id}/artifacts/{artifact_id}")
+def get_artifact(case_id: str, artifact_id: str):
+    # Strict identifiers: no path traversal such as ../
+    if not SAFE_ID.match(case_id) or not SAFE_ID.match(artifact_id):
+        raise HTTPException(status_code=400, detail="Invalid identifier")
+    path = STORAGE / case_id / f"{artifact_id}.json"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Artifact file missing")
+    data = path.read_bytes()
+    return {
+        "case_id": case_id,
+        "artifact_id": artifact_id,
+        "recomputed_hash": hashlib.sha256(data).hexdigest(),
+        "content": json.loads(data),
+    }
