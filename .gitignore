@@ -70,3 +70,5 @@ venv/
 sync.db
 .pytest_cache/
 *.csv
+server.log
+pseudonymisation/storage/CASE-*/
