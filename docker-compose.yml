@@ -1,0 +1,17 @@
+services:
+  middleware:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      HEDERA_MOCK: ${HEDERA_MOCK:-0}
+      HEDERA_NETWORK: ${HEDERA_NETWORK:-testnet}
+      SYNC_DB: /app/data/sync.db
+    volumes:
+      - middleware_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  middleware_data:
