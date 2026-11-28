@@ -77,12 +77,3 @@ python -m pytest
 ```
 
 Les tests fixent `HEDERA_MOCK=1`, neutralisent le chargement de `.env` et utilisent une base SQLite temporaire. Ils ne contactent ni Corda ni Hedera Testnet.
-
-## Limites connues
-
-- La livraison est **at-least-once**. Après un redémarrage, le pont repart de `seq=0` ; les doublons sont neutralisés côté middleware par `corda_tx_id`.
-- La liste d'événements du listener Corda est en mémoire et reconstruite au démarrage depuis le vault ; le curseur du pont n'est pas persisté.
-- La route de comparaison avec le fichier attend encore le hash recalculé d'A. Il faut le fournir à `offchain_hash` ; aucun fichier de `storage/<case_id>` n'est ouvert ici.
-- Les routes `/admin/outage/{state}` et `/admin/retry-failed` ne sont pas protégées. Ne les exposez pas à un réseau non fiable.
-- La lecture Mirror Node du connecteur est actuellement configurée pour Hedera Testnet. La base SQLite et le worker conviennent à une démonstration mono-instance, pas à un déploiement hautement disponible.
-- Les messages HCS sont publics et immuables ; une erreur publiée ne peut pas être supprimée, seulement suivie d'un nouvel événement correctif.
