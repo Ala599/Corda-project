@@ -91,3 +91,4 @@ venv/
 .venv/
 __pycache__/
 server.log
+pseudonymisation/storage/CASE-*/
