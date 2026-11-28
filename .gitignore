@@ -88,3 +88,6 @@ venv/
 .env
 .env.*
 !.env.examplepseudonymisation/storage/
+.venv/
+__pycache__/
+server.log
