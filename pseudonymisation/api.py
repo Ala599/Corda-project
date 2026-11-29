@@ -1,5 +1,7 @@
 import hashlib
+import json
 import os
+import re
 import uuid
 from pathlib import Path
 
@@ -10,7 +12,17 @@ from pydantic import BaseModel
 from pseudonymize import canonical, pseudonymize
 
 CORDA_GATEWAY = os.environ.get("CORDA_GATEWAY", "http://localhost:10050")
-STORAGE = Path("storage")
+SCRIPT_DIR = Path(__file__).resolve().parent
+STORAGE = Path(os.environ.get("OFFCHAIN_BASE_DIR", str(SCRIPT_DIR / "storage"))).expanduser().resolve()
+SAFE_ID = re.compile(r"^[A-Za-z0-9-]+$")
+
+
+def remove_empty_case_folder(file_path: Path):
+    file_path.unlink(missing_ok=True)
+    try:
+        file_path.parent.rmdir()
+    except OSError:
+        pass
 
 app = FastAPI(title="Medical records API (Part A)")
 
@@ -52,16 +64,16 @@ def create_case(body: NewRecord):
         "artifact_id": artifact_id,
         "document_hash": document_hash,
         "document_type": body.document_type,
-        "off_chain_ref": str(file_path),
+        "off_chain_ref": f"storage/{case_id}/{artifact_id}.json",
     }
     try:
         resp = requests.post(f"{CORDA_GATEWAY}/records", json=payload, timeout=60)
     except requests.RequestException:
-        file_path.unlink(missing_ok=True)  # no orphan file if Corda was not reached
+        remove_empty_case_folder(file_path)
         raise HTTPException(status_code=502, detail="Corda gateway unreachable")
 
     if resp.status_code != 200:
-        file_path.unlink(missing_ok=True)
+        remove_empty_case_folder(file_path)
         try:
             detail = resp.json().get("error", "Corda refused the record")
         except ValueError:
@@ -73,7 +85,7 @@ def create_case(body: NewRecord):
         "artifact_id": artifact_id,
         "document_hash": document_hash,
         "corda_tx_id": resp.json()["corda_tx_id"],
-        "off_chain_ref": str(file_path),
+        "off_chain_ref": f"storage/{case_id}/{artifact_id}.json",
     }
 
 
@@ -90,12 +102,6 @@ def history(case_id: str):
     return {"case_id": case_id, "events": events}
 
 
-import json
-import re
-
-SAFE_ID = re.compile(r"^[A-Za-z0-9-]+$")
-
-
 @app.get("/cases/{case_id}/artifacts/{artifact_id}")
 def get_artifact(case_id: str, artifact_id: str):
     # Strict identifiers: no path traversal such as ../
@@ -113,24 +119,6 @@ def get_artifact(case_id: str, artifact_id: str):
     }
 
 
-import json
-import re
-
-SAFE_ID = re.compile(r"^[A-Za-z0-9-]+$")
-
-
-@app.get("/cases/{case_id}/artifacts/{artifact_id}")
-def get_artifact(case_id: str, artifact_id: str):
-    # Strict identifiers: no path traversal such as ../
-    if not SAFE_ID.match(case_id) or not SAFE_ID.match(artifact_id):
-        raise HTTPException(status_code=400, detail="Invalid identifier")
-    path = STORAGE / case_id / f"{artifact_id}.json"
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Artifact file missing")
-    data = path.read_bytes()
-    return {
-        "case_id": case_id,
-        "artifact_id": artifact_id,
-        "recomputed_hash": hashlib.sha256(data).hexdigest(),
-        "content": json.loads(data),
-    }
+@app.get("/cases/{case_id}/artifacts/{artifact_path:path}")
+def get_artifact_with_path(case_id: str, artifact_path: str):
+    raise HTTPException(status_code=400, detail="Invalid identifier")
