@@ -317,7 +317,7 @@ Chaque événement est d'abord inséré en statut \texttt{PENDING} dans la base 
 L'API répond immédiatement (202) et laisse le worker publier en arrière-plan : la couche Corda n'attend donc jamais Hedera, ce qui découple les deux réseaux. La validation du format est assurée par Pydantic (champs obligatoires, longueur du hash).
 
 \subsection{Sécurité du middleware}
-Les routes qui modifient l'état (\texttt{POST /events}, \texttt{/admin/*}) exigent un en-tête \texttt{X-API-Key} comparé en temps constant à une clé lue dans l'environnement. Le chemin du fichier hors chaîne est résolu par rapport à un dossier de base configuré, avec rejet de toute sortie de ce dossier (protection contre le \emph{path traversal}). Les secrets (clé privée Hedera, clé d'API) ne sont jamais versionnés ; un fichier \texttt{.env.example} documente les variables attendues.
+Les routes qui modifient l'état (\texttt{POST /events}, \texttt{/admin/*}) exigent un en-tête \texttt{X-API-Key} comparé en temps constant à une clé lue dans l'environnement. Le chemin du fichier hors chaîne est résolu par rapport à un dossier de base configuré, avec rejet de toute sortie de ce dossier (protection contre le \emph{path traversal}). Les secrets (clé privée Hedera, clé d'API) ne sont jamais versionnés ; \todo{partenaire B: vérifier la présence d'un \texttt{.env.example} documentant les variables attendues}.
 
 \subsection{Liaison avec Corda}
 L'Event Listener de A expose les événements via \texttt{GET /events?after=N} (port 10050). Un pont (\texttt{bridge.py}) interroge périodiquement cette route et poste chaque événement à \texttt{POST /events} du middleware, en ne transmettant que les champs du contrat d'échange. L'idempotence du Synchronization Manager rend cette interrogation périodique sans risque de doublons. Une alternative serait un envoi direct (\emph{push}) du listener vers le middleware ; l'API actuelle le supporterait sans modification.
@@ -569,7 +569,7 @@ python bridge.py
 # 4. Verification
 curl "http://localhost:8000/verify/<case_id>"
 # 5. Incoherence simulee
-python demo_incoherence.py
+\todo{Script demo\_incoherence.py absent du depot dans l'etat verifie}
 # 6. Mesures
 python benchmark.py --mode sequential
 python benchmark.py --mode burst
