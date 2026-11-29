@@ -4,11 +4,13 @@ import com.template.flows.RegisterMedicalRecordFlow
 import net.corda.core.messaging.startFlow
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
+import com.template.states.MedicalRecordState
 
 @RestController
 @RequestMapping("/")
@@ -26,6 +28,29 @@ class Controller(
     @GetMapping("/events")
     fun events(@RequestParam("after", defaultValue = "0") after: Long): List<Map<String, Any?>> =
         listener.eventsAfter(after)
+
+    @GetMapping("/records/{corda_tx_id}")
+    fun record(@PathVariable("corda_tx_id") txId: String): ResponseEntity<Any> {
+        if (!txId.matches(Regex("^[0-9A-Fa-f]+$"))) {
+            return ResponseEntity.badRequest().body(mapOf("error" to "Invalid Corda transaction identifier"))
+        }
+
+        val match = rpc.proxy.vaultQuery(MedicalRecordState::class.java).states
+            .firstOrNull { it.ref.txhash.toString().equals(txId, ignoreCase = true) }
+            ?: return ResponseEntity.notFound().build()
+
+        val state = match.state.data
+        return ResponseEntity.ok(mapOf(
+            "case_id" to state.caseId,
+            "artifact_id" to state.artifactId,
+            "document_hash" to state.documentHash,
+            "document_type" to state.documentType,
+            "status" to state.status.name,
+            "off_chain_ref" to state.offChainRef,
+            "corda_tx_id" to match.ref.txhash.toString(),
+            "timestamp" to state.createdAt.toString()
+        ))
+    }
 
     @PostMapping("/records")
     fun register(@RequestBody body: Map<String, String>): ResponseEntity<Any> {
