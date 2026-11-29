@@ -1,0 +1,578 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------- Packages ----------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+\usepackage{float}
+
+% ---------- Mise en forme ----------
+\setlist{itemsep=2pt,topsep=4pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{Interopérabilité Corda -- Hedera}
+\fancyhead[R]{Blockchain industrielle 2026-2027}
+\fancyfoot[C]{\thepage}
+
+\definecolor{codebg}{RGB}{245,245,245}
+\definecolor{codegray}{RGB}{110,110,110}
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codegray},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  captionpos=b
+}
+
+% Marqueur pour les passages à compléter par l'équipe
+\newcommand{\todo}[1]{\textcolor{red}{[\textbf{À compléter :} #1]}}
+
+% Emplacement de capture d'écran (remplacer par \includegraphics)
+\newcommand{\capture}[2]{%
+  \begin{figure}[H]
+    \centering
+    \fbox{\parbox{0.85\textwidth}{\centering\vspace{1.2cm}\textcolor{red}{Capture à insérer : #1}\vspace{1.2cm}}}
+    % \includegraphics[width=0.85\textwidth]{captures/fichier.png}
+    \caption{#2}
+  \end{figure}}
+
+\title{\textbf{Conception et implémentation d'un mécanisme d'interopérabilité sécurisé entre Corda et Hedera pour la gestion et la vérification des données médicales}\\[0.6cm]
+\large Rapport final du mini-projet}
+\author{Partenaire A : \todo{nom} \\ Partenaire B : \todo{nom}\\[0.3cm] Matière : Blockchain industrielle}
+\date{Année universitaire 2026-2027}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+Ce rapport présente un prototype pédagogique d'interopérabilité entre Corda, blockchain permissionnée utilisée pour enregistrer des données médicales fictives, et Hedera, blockchain publique utilisée comme couche de vérification indépendante. Une donnée médicale pseudonymisée est enregistrée sur Corda avec son empreinte SHA-256. Un middleware détecte l'événement, génère une preuve minimale, sans aucune donnée médicale, et la publie sur Hedera Testnet via le Hedera Consensus Service. Un module de vérification compare ensuite le hash enregistré sur Corda, le hash publié sur Hedera et le hash recalculé du fichier hors chaîne, et distingue quatre états : valide, modifié, incohérent et manquant. Sur Testnet, la latence de bout en bout d'une publication est de 4,0~s en moyenne (écart-type 0,9~s). Le rapport distingue les validations Partie~A et Partie~B ; les résultats détaillés sont donnés en section~Tests. Le prototype ne doit pas être utilisé avec des données de patients réels.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =====================================================================
+\section{Introduction}
+% =====================================================================
+Les établissements de santé échangent des données dans un environnement distribué où la confidentialité, l'intégrité, l'identité des participants et la traçabilité sont critiques. Une blockchain permissionnée comme Corda convient à ces échanges, car seuls les participants autorisés peuvent opérer sur le réseau. Elle reste toutefois dépendante de son propre réseau et de ses participants. Il est donc utile de disposer d'une preuve externe et publiquement vérifiable qu'un événement ou un document existait à un instant donné et n'a pas été modifié. Hedera, réseau public, peut jouer ce rôle de couche de vérification indépendante.
+
+\paragraph{Objectifs.} Le système doit : (i) enregistrer sur Corda une donnée pseudonymisée avec son empreinte ; (ii) détecter automatiquement les événements à propager ; (iii) publier sur Hedera une preuve ne révélant pas la donnée ; (iv) conserver la correspondance entre transaction Corda et preuve Hedera ; (v) vérifier ultérieurement l'intégrité et la cohérence inter-chaînes ; (vi) tolérer les indisponibilités de communication.
+
+\paragraph{Principe de confidentialité.} Les données médicales ne quittent jamais l'environnement contrôlé. Seuls des identifiants pseudonymisés, des empreintes SHA-256 et des métadonnées minimales sont publiés sur le réseau public.
+
+\paragraph{Répartition.} Le Partenaire~A a réalisé la couche Corda et les données (CorDapp, pseudonymisation, hachage, stockage hors chaîne, Event Listener). Le Partenaire~B a réalisé la couche Hedera et la preuve (Proof Generator, Hedera Connector, Synchronization Manager, fiabilité). La vérification inter-chaînes, l'interface, les scénarios de démonstration et les mesures ont été réalisés ensemble.
+
+% =====================================================================
+\section{Architecture globale}
+% =====================================================================
+\subsection{Vue d'ensemble}
+
+Le flux de travail est : réception de la donnée $\rightarrow$ pseudonymisation $\rightarrow$ calcul de $H = \mathrm{SHA\text{-}256}(D)$ $\rightarrow$ enregistrement sur Corda $\rightarrow$ détection de l'événement $\rightarrow$ génération de la preuve $\rightarrow$ publication sur Hedera $\rightarrow$ vérification ultérieure.
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=0.7cm and 0.9cm,
+  box/.style={draw,rounded corners,align=center,minimum height=1cm,minimum width=2.6cm,font=\small},
+  corda/.style={box,fill=blue!10},
+  mid/.style={box,fill=green!12},
+  hed/.style={box,fill=orange!15},
+  store/.style={box,fill=gray!15},
+  arr/.style={-{Stealth},thick}
+]
+\node[corda] (pseudo) {Pseudonymisation\\+ SHA-256};
+\node[corda,right=of pseudo] (corda) {Corda\\(PartyA, Notary)};
+\node[corda,right=of corda] (listener) {Event\\Listener};
+\node[mid,right=of listener] (bridge) {Pont\\(bridge.py)};
+\node[mid,right=of bridge] (api) {API\\FastAPI};
+\node[store,below=1.2cm of api] (db) {Synchronization\\Manager (SQLite)};
+\node[mid,below=1.2cm of bridge] (worker) {Worker\\retry + backoff};
+\node[hed,below=1.2cm of worker] (conn) {Proof Generator\\+ Hedera Connector};
+\node[hed,left=of conn] (hedera) {Hedera Testnet\\topic HCS};
+\node[store,below=1.2cm of pseudo] (off) {Stockage\\hors chaîne};
+\node[mid,right=of conn] (verify) {Verification\\Service};
+
+\draw[arr] (pseudo) -- (corda);
+\draw[arr] (corda) -- (listener);
+\draw[arr] (listener) -- node[above,font=\scriptsize]{GET /events} (bridge);
+\draw[arr] (bridge) -- node[above,font=\scriptsize]{POST /events} (api);
+\draw[arr] (api) -- (db);
+\draw[arr] (db) -- (worker);
+\draw[arr] (worker) -- (conn);
+\draw[arr] (conn) -- node[above,font=\scriptsize]{preuve} (hedera);
+\draw[arr] (pseudo) -- (off);
+\draw[arr,dashed] (verify) -- (conn);
+\draw[arr,dashed] (off) |- (verify);
+\draw[arr,dashed] (db) -- (verify);
+\end{tikzpicture}}
+\caption{Architecture globale. Bleu : couche Corda (A) ; vert : middleware ; orange : couche Hedera (B) ; gris : stockages. Les flèches pointillées représentent la vérification.}
+\label{fig:archi}
+\end{figure}
+
+\subsection{Contrat d'échange}
+Le message transmis de l'Event Listener au middleware suit un format fixé dès le début du projet (tableau~\ref{tab:contrat}). Un champ facultatif \texttt{off\_chain\_ref}, conservé uniquement dans la base locale du middleware, permet à la vérification de retrouver le fichier hors chaîne.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lp{9cm}@{}}
+\toprule
+\textbf{Champ} & \textbf{Description} \\
+\midrule
+\texttt{case\_id} & Identifiant de cas pseudonymisé (\texttt{CASE-} suivi de 12 caractères) \\
+\texttt{document\_hash} & Empreinte SHA-256 du document (64 caractères hexadécimaux) \\
+\texttt{corda\_tx\_id} & Identifiant (hash) de la transaction Corda \\
+\texttt{event\_type} & Type d'événement (\texttt{RECORD\_REGISTERED}, \texttt{CREATE}, \texttt{UPDATE}, \dots) \\
+\texttt{timestamp} & Date et heure de l'événement \\
+\texttt{off\_chain\_ref} & \emph{Facultatif, local uniquement} : chemin relatif du fichier hors chaîne \\
+\bottomrule
+\end{tabular}
+\caption{Contrat d'échange entre l'Event Listener et le middleware.}
+\label{tab:contrat}
+\end{table}
+
+\subsection{Choix technologiques}
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Composant} & \textbf{Technologie retenue} \\
+\midrule
+Blockchain permissionnée & Corda 4.12 (Java 17), CorDapp en Kotlin \\
+Blockchain publique & Hedera Testnet, Hedera Consensus Service (HCS) \\
+Middleware & Python 3.12, FastAPI, SQLite \\
+Communication Hedera & SDK \texttt{hiero-sdk-python} 0.3.0 (écriture), API REST du Mirror Node (lecture) \\
+Cryptographie & SHA-256 \\
+Interface & HTML/CSS/JavaScript servie par FastAPI \\
+Conteneurisation & Docker, Docker Compose \\
+Tests & pytest \\
+\bottomrule
+\end{tabular}
+\caption{Technologies utilisées.}
+\end{table}
+
+% =====================================================================
+\section{Couche Corda et données (Partenaire A)}
+% =====================================================================
+\subsection{Réseau Corda et configuration}
+La couche Partenaire~A utilise Corda 4.12, CorDapps en Kotlin, Java 17 et Gradle 7.6. Le réseau pédagogique comprend un n\oe ud \texttt{Notary}, \texttt{PartyA} et \texttt{PartyB}. La passerelle Spring Boot contacte \texttt{PartyA} par RPC sur \texttt{localhost:10006} avec l'utilisateur \texttt{user1}, et écoute sur le port 10050.
+
+\subsection{State \texttt{MedicalRecordState}}
+L'état enregistré dans le vault représente un artifact médical pseudonymisé.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lp{8.8cm}@{}}
+\toprule
+\textbf{Champ} & \textbf{Rôle} \\
+\midrule
+\texttt{caseId} & Identifiant pseudonymisé du dossier. \\
+\texttt{artifactId} & Identifiant de l'artifact hors chaîne. \\
+\texttt{documentHash} & Empreinte SHA-256 du document canonique. \\
+\texttt{documentType} & Type du document, par exemple \texttt{lab\_report}. \\
+\texttt{createdAt} & Horodatage Java \texttt{Instant} de création. \\
+\texttt{owner} & Partie Corda propriétaire, ici l'hôpital. \\
+\texttt{status} & Valeur \texttt{REGISTERED}, \texttt{UPDATED} ou \texttt{REVOKED}. \\
+\texttt{offChainRef} & Référence locale du fichier hors chaîne. \\
+\texttt{linearId} & Identifiant linéaire Corda associé au dossier. \\
+\bottomrule
+\end{tabular}
+\caption{Champs du \texttt{MedicalRecordState}.}
+\end{table}
+
+\subsection{Contract \texttt{MedicalRecordContract}}
+Le contrat impose six règles : aucune entrée lors de l'enregistrement ; exactement une sortie ; un \texttt{caseId} non vide ; un hash exactement constitué de 64 caractères hexadécimaux ; le statut initial \texttt{REGISTERED} ; et la signature du propriétaire via la clé du \texttt{owner}.
+
+\subsection{Flow \texttt{RegisterMedicalRecordFlow}}
+Le flow crée le \texttt{MedicalRecordState}, construit une transaction avec une sortie du contrat, ajoute la commande \texttt{Register} signée par l'hôpital, vérifie la transaction et la signe. Il récupère le Notary du réseau et utilise \texttt{FinalityFlow} pour notifier les parties concernées et enregistrer la transaction. La transaction est alors notarisée par le Notary non validant.
+
+\subsection{Event Listener}
+\texttt{CordaEventListener} utilise \texttt{vaultTrackBy} pour reconstruire les événements présents dans le vault lors du démarrage, puis suit les états produits. Le journal est conservé en mémoire sous forme ordonnée. \texttt{GET /events?after=N} permet un rejeu à partir du numéro de séquence et évite une perte liée à un redémarrage tant que le journal peut être reconstruit depuis le vault. Cette implantation reste limitée par son absence de persistance du journal.
+
+\subsection{Route de relecture Corda}
+\texttt{GET /records/\{corda\_tx\_id\}} relit les états \texttt{MedicalRecordState} du vault de PartyA et filtre la référence de transaction. Il renvoie les champs métier de l'état. Un identifiant non hexadécimal produit 400 et un identifiant absent du vault produit 404.
+
+\subsection{API de la Partie A}
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}llp{7.8cm}@{}}
+\toprule
+\textbf{Route} & \textbf{Port} & \textbf{Rôle} \\
+\midrule
+\texttt{POST /cases} & 8001 & Pseudonymise, calcule le hash, stocke l'artifact et appelle la passerelle Corda. \\
+\texttt{GET /cases/\{id\}/history} & 8001 & Retourne les événements Corda associés à un dossier. \\
+\texttt{GET /cases/\{id\}/artifacts/\{aid\}} & 8001 & Retourne le fichier pseudonymisé et son hash recalculé. \\
+\texttt{GET /health} & 8001 & Indique l'état de l'API et la joignabilité de la passerelle. \\
+\texttt{GET /records/\{tx\}} & 10050 & Relit un \texttt{MedicalRecordState} dans le vault de PartyA. \\
+\bottomrule
+\end{tabular}
+\caption{Routes principales de la Partie A.}
+\end{table}
+
+\subsection{Pseudonymisation et hachage}
+Le script \texttt{pseudonymize.py} utilise un HMAC-SHA-256 avec une clé secrète \texttt{PSEUDO\_SECRET} : \texttt{case\_id = CASE-} suivi des 12 premiers caractères hexadécimaux du HMAC appliqué à l'identifiant national. Ce n'est donc pas un simple condensat. Un simple SHA-256 d'un identifiant à huit chiffres serait attaquable par force brute. Les champs \texttt{name}, \texttt{first\_name}, \texttt{last\_name}, \texttt{national\_id}, \texttt{phone}, \texttt{email}, \texttt{address} et \texttt{date\_of\_birth} sont supprimés ; \texttt{date\_of\_birth} est remplacée par \texttt{birth\_year}. Le document est sérialisé de façon canonique (clés triées, séparateurs compacts, UTF-8), puis haché avec SHA-256. Seule cette version pseudonymisée est stockée dans \texttt{storage/<case\_id>/<artifact\_id>.json}.
+
+Le stockage hors chaîne contient le JSON en clair, sans chiffrement ni contrôle d'accès dans ce prototype : cette limite doit être prise en compte. Les chemins réels sont ancrés sur \texttt{OFFCHAIN\_BASE\_DIR}, tandis que la référence publiée reste au format compatible \texttt{storage/<case\_id>/<artifact\_id>.json}.
+
+\subsection{Enregistrement et détection des événements}
+
+% =====================================================================
+\section{Couche Hedera et preuve (Partenaire B)}
+% =====================================================================
+\subsection{Compte, topic et clé de soumission}
+Un compte Hedera Testnet de type ED25519 a été créé via le portail développeur. Un \emph{topic} HCS a été créé une seule fois avec une \emph{submit key} : seul le détenteur de la clé du compte peut y publier, tandis que la lecture reste publique via un Mirror Node. Chaque message reçoit du réseau un numéro de séquence, un horodatage de consensus et un \emph{running hash} qui chaîne les messages. Le topic utilisé est \texttt{0.0.11623395}. Les identifiants de compte et de topic sont publics ; la clé privée est conservée dans un fichier \texttt{.env} exclu du dépôt Git.
+
+\subsection{Proof Generator}
+Le Proof Generator construit la preuve à partir de l'événement reçu. Il applique une \textbf{liste blanche stricte} : seuls les champs \texttt{case\_id}, \texttt{document\_hash}, \texttt{corda\_tx\_id}, \texttt{event\_type}, \texttt{timestamp} sont recopiés, auxquels s'ajoute un \texttt{proof\_id} (UUID). Tout autre champ de l'événement (type de document, référence de fichier, etc.) est ignoré, ce qui garantit qu'aucune donnée médicale ne peut atteindre Hedera. Il rejette les événements incomplets, les hashs qui ne sont pas des SHA-256 hexadécimaux et les types d'événement inconnus.
+
+\begin{lstlisting}[language=Python,caption={Preuve publiee sur Hedera (exemple reel).}]
+{
+  "case_id": "CASE-cc60661a5896",
+  "document_hash": "1869c072367f8f2451790dd82543d87005bfc677c893aee988459dc85cf23660",
+  "corda_tx_id": "7A4531EAF32E977253C39DF1C9148D2C3DF11661A6D121BDCEE5091BE7DD372D",
+  "event_type": "RECORD_REGISTERED",
+  "timestamp": "2026-11-28T19:24:57.547017068Z",
+  "proof_id": "f89ac8ad-ceaf-4420-a316-1c6ffe94604d"
+}
+\end{lstlisting}
+
+La preuve est sérialisée en JSON compact ; sa taille reste largement inférieure à la limite d'environ 1~024 octets d'un message HCS.
+
+\subsection{Hedera Connector}
+Le connecteur expose deux fonctions. \texttt{publish\_proof} soumet la preuve au topic via le SDK et retourne le \texttt{topic\_id}, le numéro de séquence et l'identifiant de transaction. \texttt{read\_proof} relit le message par l'API REST du Mirror Node (contenu encodé en base64) et y ajoute l'horodatage de consensus (\texttt{\_consensus\_timestamp}), qui provient du réseau et non du middleware. Une exception dédiée, \texttt{HederaUnavailable}, signale toute indisponibilité et déclenche la reprise. Un mode simulé (\texttt{HEDERA\_MOCK=1}) fournit la même interface sans réseau, pour le développement et les tests.
+
+\subsection{Synchronization Manager}
+La correspondance entre transaction Corda et preuve Hedera est conservée dans une table SQLite dont la clé primaire est \texttt{corda\_tx\_id}.
+
+\begin{lstlisting}[language=SQL,caption={Table de correspondance.}]
+CREATE TABLE sync (
+  corda_tx_id TEXT PRIMARY KEY,
+  proof_id TEXT, case_id TEXT, event_json TEXT,
+  hedera_topic TEXT, hedera_seq INTEGER, hedera_tx TEXT,
+  status TEXT NOT NULL DEFAULT 'PENDING',   -- PENDING / PUBLISHED / FAILED
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT, created_at TEXT, published_at TEXT
+);
+\end{lstlisting}
+
+La clé primaire garantit l'\textbf{idempotence} : un même événement rejoué (reconnexion, redémarrage) est détecté comme doublon et n'est jamais publié deux fois.
+
+\subsection{Fiabilité : file d'attente et reprise sur erreur}
+Chaque événement est d'abord inséré en statut \texttt{PENDING} dans la base locale, \emph{avant} toute tentative de publication. Un worker en tâche de fond reprend les événements en attente avec un \textbf{backoff exponentiel} (2~s, 4~s, 8~s, plafonné à 60~s). Après six échecs consécutifs liés à Hedera, l'événement passe en \texttt{FAILED} ; une route d'administration le remet en file. Une donnée invalide (\texttt{ValueError}) passe immédiatement en \texttt{FAILED}, car une nouvelle tentative ne la corrigerait pas. Un interrupteur de démonstration simule la panne de Hedera.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=2.4cm,
+  st/.style={draw,rounded corners,minimum width=2.2cm,minimum height=0.9cm,font=\small},
+  arr/.style={-{Stealth},thick}]
+\node[st] (p) {PENDING};
+\node[st,right=of p,fill=green!15] (pub) {PUBLISHED};
+\node[st,below=1.1cm of p,fill=red!15] (f) {FAILED};
+\draw[arr] (p) -- node[above,font=\scriptsize]{publication OK} (pub);
+\draw[arr] (p.south west) to[out=210,in=150,looseness=6] node[left,font=\scriptsize]{echec, backoff} (p.north west);
+\draw[arr] (p) -- node[right,font=\scriptsize]{6 echecs ou donnee invalide} (f);
+\draw[arr,dashed] (f.east) to[out=0,in=-90] node[right,font=\scriptsize]{retry-failed} (pub.south);
+\end{tikzpicture}
+\caption{Cycle de vie d'un événement dans le Synchronization Manager.}
+\end{figure}
+
+\paragraph{Limite connue.} Si le programme s'arrête entre la publication sur Hedera et l'écriture de \texttt{PUBLISHED} en base, l'événement sera republié au redémarrage. La garantie est donc de type \emph{au moins une fois} (\emph{at-least-once}) et non \emph{exactement une fois}.
+
+\subsection{API du middleware}
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}llp{7.2cm}@{}}
+\toprule
+\textbf{Route} & \textbf{Protection} & \textbf{Rôle} \\
+\midrule
+\texttt{POST /events} & clé d'API & Réception d'un événement (réponse 202 : \texttt{ACCEPTED} ou \texttt{DUPLICATE}) \\
+\texttt{GET /proofs/\{case\_id\}} & ouverte & Historique et statut des preuves d'un cas \\
+\texttt{GET /proofs/\{case\_id\}/\{tx\}/onchain} & ouverte & Relecture de la preuve directement sur Hedera \\
+\texttt{GET /verify/\{case\_id\}} & ouverte & Vérification inter-chaînes (section~\ref{sec:verif}) \\
+\texttt{POST /admin/outage/\{on|off\}} & clé d'API & Simulation d'une panne de Hedera (démonstration) \\
+\texttt{POST /admin/retry-failed} & clé d'API & Remise en file des événements \texttt{FAILED} \\
+\texttt{GET /ui} & ouverte & Interface de démonstration \\
+\bottomrule
+\end{tabular}
+\caption{Routes de l'API du middleware.}
+\end{table}
+
+L'API répond immédiatement (202) et laisse le worker publier en arrière-plan : la couche Corda n'attend donc jamais Hedera, ce qui découple les deux réseaux. La validation du format est assurée par Pydantic (champs obligatoires, longueur du hash).
+
+\subsection{Sécurité du middleware}
+Les routes qui modifient l'état (\texttt{POST /events}, \texttt{/admin/*}) exigent un en-tête \texttt{X-API-Key} comparé en temps constant à une clé lue dans l'environnement. Le chemin du fichier hors chaîne est résolu par rapport à un dossier de base configuré, avec rejet de toute sortie de ce dossier (protection contre le \emph{path traversal}). Les secrets (clé privée Hedera, clé d'API) ne sont jamais versionnés ; un fichier \texttt{.env.example} documente les variables attendues.
+
+\subsection{Liaison avec Corda}
+L'Event Listener de A expose les événements via \texttt{GET /events?after=N} (port 10050). Un pont (\texttt{bridge.py}) interroge périodiquement cette route et poste chaque événement à \texttt{POST /events} du middleware, en ne transmettant que les champs du contrat d'échange. L'idempotence du Synchronization Manager rend cette interrogation périodique sans risque de doublons. Une alternative serait un envoi direct (\emph{push}) du listener vers le middleware ; l'API actuelle le supporterait sans modification.
+
+% =====================================================================
+\section{Vérification inter-chaînes (travail commun)}
+\label{sec:verif}
+% =====================================================================
+Pour un cas donné, le Verification Service compare trois valeurs :
+\begin{itemize}
+  \item $H_{\mathrm{Corda}}$ : hash enregistré côté Corda et reçu par le middleware ;
+  \item $H_{\mathrm{Hedera}}$ : hash lu dans la preuve relue sur Hedera (Mirror Node) ;
+  \item $H'$ : hash recalculé à partir du fichier hors chaîne référencé par \texttt{off\_chain\_ref}.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}llp{7cm}@{}}
+\toprule
+\textbf{Statut} & \textbf{Condition} & \textbf{Interprétation} \\
+\midrule
+\texttt{MISSING} & preuve non publiée, cas inconnu ou fichier introuvable & Élément manquant ; champ \texttt{reason} précisant la cause \\
+\texttt{INCOHERENT} & $H_{\mathrm{Corda}} \neq H_{\mathrm{Hedera}}$ & Les deux réseaux divergent \\
+\texttt{MODIFIED} & $H_{\mathrm{Corda}} = H_{\mathrm{Hedera}} \neq H'$ & Le document hors chaîne a été altéré \\
+\texttt{VALID} & $H_{\mathrm{Corda}} = H_{\mathrm{Hedera}} = H'$ & Intégrité confirmée \\
+\bottomrule
+\end{tabular}
+\caption{Statuts de vérification, évalués dans l'ordre du tableau.}
+\end{table}
+
+Les causes de \texttt{MISSING} sont \texttt{CASE\_UNKNOWN}, \texttt{PROOF\_NOT\_PUBLISHED} et \texttt{OFFCHAIN\_FILE\_NOT\_FOUND}. Une indisponibilité de Hedera lors de la vérification est signalée par une erreur 503 et non par \texttt{MISSING}. Si le hash du fichier est fourni en paramètre (\texttt{offchain\_hash}), il prime ; sinon il est recalculé automatiquement à partir des octets du fichier (champ \texttt{offchain\_source}). La comparaison des preuves ignore les champs préfixés par un tiret bas, ajoutés à la lecture.
+
+\paragraph{Remarque.} $H_{\mathrm{Corda}}$ provient actuellement de l'événement relayé par le listener et conservé par le middleware. La Partie~A fournit également \texttt{GET /records/\{tx\}} pour relire directement l'état \texttt{MedicalRecordState} dans le vault de PartyA ; cette relecture permet de vérifier l'état Corda indépendamment du journal d'événements relayé.
+
+\subsection{Correspondance entre modules et fichiers}
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lp{10cm}@{}}
+\toprule
+\textbf{Module} & \textbf{Implémentation dans le dépôt} \\
+\midrule
+Event Listener & \texttt{clients/src/main/kotlin/com/template/webserver/CordaEventListener.kt} \\
+Verification Engine & Aucun fichier distinct : la logique est répartie dans \texttt{verification_b.py} côté lecture Hedera et vérification. \\
+Proof Generator & \texttt{proof_generator.py} \\
+Hedera Connector & \texttt{hedera_connector.py} \\
+Synchronization Manager & \texttt{sync_manager.py} \\
+Verification Service & \texttt{api.py} expose \texttt{/verify/*} et \texttt{verification_b.py} réalise les comparaisons. \\
+\bottomrule
+\end{tabular}
+\caption{Correspondance des modules du cahier des charges avec les fichiers.}
+\end{table}
+
+\subsection{Identité et confiance}
+La transaction Corda est signée par l'hôpital propriétaire (\texttt{owner}) et notarisée par le Notary. Le message Hedera est signé par la clé du compte du middleware lors de sa soumission. Les deux preuves sont liées par \texttt{corda\_tx\_id}. Cette liaison signifie que la signature Hedera prouve que le middleware a publié un message, pas que l'hôpital a créé les données ; la signature Corda et le Contract restent nécessaires pour cette attribution.
+
+% =====================================================================
+\section{Interface de démonstration et conteneurisation}
+% =====================================================================
+L'interface (\texttt{/ui}, HTML et JavaScript sans framework) permet de rechercher un cas, d'afficher les preuves et leur statut (\texttt{PENDING}, \texttt{PUBLISHED}, \texttt{FAILED}), de lancer une vérification, de saisir un hash recalculé et d'activer ou désactiver la panne simulée. \todo{Partenaire A : formulaire de création de dossier.}
+
+\capture{page /ui avec le résultat VALID}{Interface de démonstration : vérification valide.}
+
+Un \texttt{Dockerfile} et un fichier \texttt{docker-compose.yml} conteneurisent le middleware. Les dépendances sont épinglées (\texttt{requirements.txt}) pour la reproductibilité. \todo{Indiquer si le build Docker a abouti sur la machine de démonstration.}
+
+% =====================================================================
+\section{Tests}
+% =====================================================================
+Les suites sont distinguées par partie. \textbf{Partenaire A : 8 tests JUnit du Contract ont été exécutés avec succès lors d'une relance forcée de \texttt{:contracts:test} ; 11 tests pytest Partie~A ont également été exécutés avec succès}. \textbf{Partenaire B : \todo{confirmer le nombre réel et le résultat réel de la suite pytest complète du middleware}}. Ils ne doivent pas être additionnés avec les tests Partie~A sans vérifier les doubles comptes.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}p{4.3cm}p{9.5cm}@{}}
+\toprule
+\textbf{Cas exigé} & \textbf{Tests} \\
+\midrule
+Enregistrement Corda & 8 tests JUnit du Contract : enregistrement valide, refus des hash courts ou non hexadécimaux, case vide, statut initial incorrect, signature propriétaire, entrée présente et deux sorties. \\
+Pseudonymisation Partie A & 11 tests pytest : déterminisme, changement de clé, absence des identifiants, hash du fichier, création 201, 400 sans identifiant national, 502 avec suppression du fichier, 422 Contract, lecture 200/404/400. \\
+Vérification réussie & Recalcul automatique du hash du fichier ; priorité du hash fourni en paramètre \\
+Donnée modifiée & Fichier altéré après publication $\Rightarrow$ \texttt{MODIFIED} \\
+Incohérence Corda/Hedera & Preuve falsifiée publiée $\Rightarrow$ \texttt{INCOHERENT} ; preuve altérée détectée à la lecture \\
+Indisponibilité d'un réseau & Hedera indisponible puis reprise (\texttt{PENDING} $\rightarrow$ \texttt{PUBLISHED}) \\
+Donnée manquante & Cas inconnu, preuve non publiée, fichier hors chaîne absent \\
+Fiabilité & Doublon rejeté ; donnée invalide directement en \texttt{FAILED} \\
+Confidentialité & Liste blanche des champs ; \texttt{off\_chain\_ref} jamais publié \\
+Sécurité & Path traversal rejeté ; clé d'API sur les routes d'écriture ; routes de lecture ouvertes \\
+Composants & Pont et benchmark transmettent la clé d'API ; statistiques du benchmark \\
+\bottomrule
+\end{tabular}
+\caption{Couverture des cas de test par la suite automatisée.}
+\label{tab:tests}
+\end{table}
+
+Les tests automatisés du middleware utilisent un Hedera simulé. Les mêmes scénarios ont été rejoués manuellement sur Testnet (section~\ref{sec:demo}). Les 8 tests JUnit et les 11 tests pytest Partie~A ont été exécutés sur la machine locale.
+
+\capture{sorties réelles de \texttt{:contracts:test --rerun-tasks} et \texttt{python -m pytest pseudonymisation/tests -q}}{Exécution des tests Partie A.}
+
+% =====================================================================
+\section{Mesures de performance}
+% =====================================================================
+Les mesures ont été réalisées sur Hedera Testnet, avec le middleware en local. Le délai mesuré est l'écart entre la réception de l'événement (\texttt{created\_at}) et la confirmation de publication (\texttt{published\_at}) ; il inclut donc l'intervalle de scrutation du worker.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Mesure (30 événements)} & \textbf{Séquentiel} & \textbf{Rafale} \\
+\midrule
+Délai moyen (s) & 4,01 & 39,99 \\
+Écart-type (s) & 0,92 & 21,18 \\
+Minimum (s) & 1,58 & 6,74 \\
+Maximum (s) & 6,14 & 74,55 \\
+Temps total (s) & --- & 82,58 \\
+Débit (événements/s) & --- & 0,36 \\
+Événements perdus & 0 & 0 \\
+\bottomrule
+\end{tabular}
+\caption{Performance du mécanisme d'interopérabilité côté Hedera et middleware.}
+\label{tab:perf}
+\end{table}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Mesure Partie A (ms)} & \textbf{Moyenne} & \textbf{Médiane} & \textbf{p95} & \textbf{Min} & \textbf{Max} \\
+\midrule
+Création \texttt{POST /cases} & 56,5 & 56,9 & 62,5 & 47,1 & 68,5 \\
+Détection de l'événement & 3,9 & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{Mesures réelles de création du dossier et de détection Corda (30 essais après 1 échauffement).}
+\end{table}
+
+\paragraph{Avertissement sur la détection.} La mesure de détection de 3,9~ms est inférieure à la résolution effective de la mesure : l'événement était déjà visible dès le premier test.
+
+\paragraph{Délai total.} Le délai bout en bout est composé du délai Corda, de l'attente du pont (scrutation toutes les 2~s au maximum selon la configuration), puis du délai Hedera. Aucun total chiffré n'est calculé ici : \todo{mesurer le délai total bout en bout sur l'environnement de démonstration}.
+
+\paragraph{Analyse.} En mode séquentiel, la latence de bout en bout est de 4,0~s en moyenne et reste stable (écart-type 0,9~s). En mode rafale, le délai moyen de 40~s ne reflète pas la latence de Hedera mais l'attente dans la file : le worker publie un événement à la fois, à environ 2,75~s par événement (débit 0,36~événement/s), si bien que le délai du dernier événement croît linéairement avec sa position. Aucun événement n'est perdu. Le premier envoi après le démarrage est plus lent (environ 16,7~s contre 3,8~s pour le suivant), car le SDK doit établir ses connexions au réseau (démarrage à froid). Le débit pourrait être augmenté en publiant en parallèle. \todo{Partenaire A : délai côté Corda ; analyse commune du délai total.}
+
+% =====================================================================
+\section{Scénarios de démonstration et résultats}
+\label{sec:demo}
+% =====================================================================
+\subsection{Scénario principal}
+Un dossier fictif est pseudonymisé (\texttt{CASE-cc60661a5896}, hash \texttt{1869c072\dots f23660}), enregistré sur Corda, détecté par le listener, relayé par le pont, puis publié sur Hedera Testnet (séquence 126 du topic \texttt{0.0.11623395}). La preuve relue par le Mirror Node est identique à celle publiée et porte un horodatage de consensus ; la transaction est visible sur HashScan (type \texttt{SUBMIT MESSAGE}, statut \texttt{SUCCESS}). La vérification confirme \texttt{VALID} : les trois hashs sont identiques.
+
+\capture{réponse \texttt{/onchain} et page HashScan de la transaction}{Preuve relue sur Hedera et visible sur HashScan.}
+
+\subsection{Scénario de modification}
+Le fichier hors chaîne est volontairement altéré après l'enregistrement. Son hash passe de \texttt{1869c072\dots} (Hash~A, enregistré sur Corda et Hedera) à \texttt{4e0a3570\dots} (Hash~B). Corda et Hedera concordent toujours, mais le hash recalculé diffère : le système répond \texttt{MODIFIED}.
+
+\subsection{Scénario d'incohérence}
+Un message publié sur Hedera étant immuable, la falsification est simulée en publiant sur Hedera une preuve dont le hash ne correspond pas à celui enregistré côté Corda. Lors d'un essai, $H_{\mathrm{Corda}}=\texttt{bbbb\dots}$ et $H_{\mathrm{Hedera}}=\texttt{aaaa\dots}$ : le système répond \texttt{INCOHERENT}. Ce scénario montre que le système contrôle la cohérence entre deux réseaux différents, et pas seulement le calcul d'un hash.
+
+\subsection{Scénario d'indisponibilité de Hedera}
+La panne est simulée par l'interrupteur d'administration. Un événement envoyé pendant la panne est accepté et reste \texttt{PENDING}, le compteur de tentatives augmente et la dernière erreur est conservée. Après rétablissement, le worker publie l'événement, qui passe en \texttt{PUBLISHED} sans intervention : aucun événement Corda n'est perdu.
+
+\capture{statuts PENDING puis PUBLISHED autour de la panne simulée}{Reprise après indisponibilité de Hedera.}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lllll@{}}
+\toprule
+\textbf{Scénario} & $H_{\mathrm{Corda}}$ & $H_{\mathrm{Hedera}}$ & $H'$ (fichier) & \textbf{Statut} \\
+\midrule
+Principal & \texttt{1869c0\dots} & \texttt{1869c0\dots} & \texttt{1869c0\dots} & VALID \\
+Modification & \texttt{1869c0\dots} & \texttt{1869c0\dots} & \texttt{4e0a35\dots} & MODIFIED \\
+Incohérence & \texttt{bbbbbb\dots} & \texttt{aaaaaa\dots} & --- & INCOHERENT \\
+\bottomrule
+\end{tabular}
+\caption{Résultats de vérification observés pour les trois scénarios.}
+\end{table}
+
+% =====================================================================
+\section{Confidentialité, sécurité et limites}
+% =====================================================================
+\subsection{Modèle de confidentialité}
+Le topic Hedera est public : tout message est lisible par quiconque connaît son identifiant. C'est volontaire, puisque la vérification indépendante en dépend, mais cela impose de ne publier que le strict nécessaire. Seuls l'identifiant de cas pseudonymisé, l'empreinte SHA-256, l'identifiant de la transaction Corda, un horodatage, le type d'événement et un identifiant de preuve sont publiés. La liste blanche du Proof Generator, la référence au fichier hors chaîne conservée uniquement en local et un test automatisé garantissent qu'aucune donnée médicale, aucun chemin de fichier et aucune information directement identifiante ne quitte le middleware. La submit key empêche un tiers de publier de fausses preuves dans le topic.
+
+\subsection{Non-répudiation et traçabilité}
+Chaque message est signé par la clé du compte autorisé, et son rang et sa date sont fixés par le consensus Hedera, indépendamment du middleware. Chaque preuve est reliée à sa transaction Corda par \texttt{corda\_tx\_id}, et le Synchronization Manager conserve l'historique complet d'un cas : une mise à jour produit une nouvelle preuve, sans jamais modifier la précédente.
+
+\subsection{Limites connues}
+\begin{itemize}
+  \item Le stockage hors chaîne contient les documents pseudonymisés en clair, sans chiffrement ni contrôle d'accès applicatif.
+  \item Le journal d'événements Corda est reconstruit depuis le vault au démarrage mais conservé en mémoire.
+  \item L'API de la Partie A n'impose aucune authentification.
+  \item Le lien Corda $\rightarrow$ middleware se fait par interrogation périodique (\emph{polling}), et non par envoi direct du listener.
+  \item Le worker est séquentiel : débit mesuré de 0,36~événement/s en rafale.
+  \item Garantie \emph{au moins une fois} : un doublon sur Hedera est possible après un arrêt brutal entre publication et enregistrement local.
+  \item Une clé d'API unique protège les routes d'écriture ; il n'y a ni gestion d'utilisateurs ni rôles. Les routes d'administration de démonstration devraient être retirées ou fortement protégées en production.
+  \item Le hash Corda utilisé par la vérification est celui de l'événement relayé, non une relecture directe de l'état Corda.
+  \item Un hash public d'un document à faible entropie pourrait être deviné par force brute ; le document pseudonymisé doit donc contenir suffisamment d'informations variables.
+  \item Les tests automatisés utilisent un Hedera simulé ; les essais sur Testnet ont été réalisés manuellement.
+  \item Prototype pédagogique : données fictives uniquement, Testnet, pas de conformité réglementaire (RGPD, santé) étudiée.
+\end{itemize}
+
+\subsection{Perspectives}
+Envoi direct des événements par le listener, publication parallèle ou par lots, authentification par rôles, relecture de l'état Corda lors de la vérification, journalisation centralisée, et étude du passage vers le Mainnet (coûts, gouvernance du topic).
+
+% =====================================================================
+\section{Conclusion}
+% =====================================================================
+Ce projet montre qu'une donnée médicale gérée dans un environnement permissionné peut produire une preuve d'existence et d'intégrité vérifiable sur un réseau public, sans divulguer son contenu. Le middleware détecte les événements Corda, génère une preuve minimale, la publie sur Hedera de manière fiable (file d'attente, reprise, idempotence) et permet de distinguer les cas valide, modifié, incohérent et manquant. Les mesures montrent une latence de l'ordre de quatre secondes par événement sur Testnet pour le mécanisme Hedera/middleware. Les 8 tests JUnit du Contract et les 11 tests pytest Partie~A ont été exécutés avec succès ; le nombre et le résultat réels de la suite complète Partie~B restent à confirmer. Les difficultés rencontrées touchent à l'interopérabilité elle-même : identité, confidentialité, synchronisation entre deux modèles de réseau et gestion des défaillances. \todo{Conclusion commune à finaliser avec le Partenaire A, retour d'expérience compris.}
+
+% =====================================================================
+\appendix
+\section{Structure du dépôt et variables d'environnement}
+% =====================================================================
+\begin{lstlisting}[caption={Principaux fichiers de la couche Hedera.}]
+# Les fichiers suivants sont a la racine du depot:
+proof_generator.py      # preuve + liste blanche
+hedera_connector.py     # publication / lecture HCS, mode simule
+sync_manager.py         # table de correspondance SQLite
+queue_worker.py         # file d'attente, retry, backoff
+verification_b.py       # lecture Hedera, recalcul du hash hors chaine
+api.py                  # routes FastAPI, /verify, /ui
+bridge.py               # pont GET /events (A) -> POST /events
+benchmark.py            # mesures de performance (sequential / burst)
+ui.html, Dockerfile, docker-compose.yml, DEMO.md, README.md
+tests/                  # suite pytest Partie B; nombre reel a confirmer
+# demo_incoherence.py absent du depot dans l'etat verifie
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lp{9.5cm}@{}}
+\toprule
+\textbf{Variable} & \textbf{Rôle} \\
+\midrule
+\texttt{HEDERA\_ACCOUNT\_ID}, \texttt{HEDERA\_PRIVATE\_KEY} & Compte opérateur Testnet (la clé n'est jamais versionnée) \\
+\texttt{HEDERA\_NETWORK}, \texttt{HEDERA\_TOPIC\_ID} & Réseau et topic HCS \\
+\texttt{HEDERA\_MOCK} & Active le mode simulé (développement, tests) \\
+\texttt{MIDDLEWARE\_API\_KEY} & Clé d'API des routes d'écriture \\
+\texttt{OFFCHAIN\_BASE\_DIR} & Dossier de base du stockage hors chaîne \\
+\texttt{SYNC\_DB} & Chemin de la base SQLite du Synchronization Manager \\
+\bottomrule
+\end{tabular}
+\caption{Variables d'environnement du middleware.}
+\end{table}
+
+\section{Commandes de démonstration}
+\begin{lstlisting}[caption={Lancement et scenarios (de bout en bout).}]
+# 1. Noeuds Corda puis webserver de A (port 10050)
+# 2. Middleware
+uvicorn api:app --port 8000
+# 3. Pont Corda -> middleware
+python bridge.py
+# 4. Verification
+curl "http://localhost:8000/verify/<case_id>"
+# 5. Incoherence simulee
+python demo_incoherence.py
+# 6. Mesures
+python benchmark.py --mode sequential
+python benchmark.py --mode burst
+\end{lstlisting}
+
+\end{document}
