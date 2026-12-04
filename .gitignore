@@ -8,83 +8,68 @@ tags
 *.orig
 
 .gradle
-
 # General build files
 **/build/*
 !docs/build/*
-
 lib/dokka.jar
-
 ### JetBrains template
 # Covers JetBrains IDEs: IntelliJ, RubyMine, PhpStorm, AppCode, PyCharm, CLion, Android Studio
-
 *.iml
-
 ## Directory-based project format:
 #.idea
-
 # if you remove the above rule, at least ignore the following:
-
 # Specific files to avoid churn
 .idea/*.xml
 .idea/copyright
 .idea/jsLibraryMappings.xml
-
 # User-specific stuff:
 .idea/tasks.xml
 .idea/dictionaries
-
 # Sensitive or high-churn files:
 .idea/dataSources.ids
 .idea/dataSources.xml
 .idea/sqlDataSources.xml
 .idea/dynamic.xml
 .idea/uiDesigner.xml
-
 # Gradle:
 .idea/libraries
-
 # Mongo Explorer plugin:
 .idea/mongoSettings.xml
-
 ## File-based project format:
 *.ipr
 *.iws
-
 ## Plugin-specific files:
-
 # IntelliJ
 /out/
 workflows/out/
 contracts/out/
 clients/out/
-
 # mpeltonen/sbt-idea plugin
 .idea_modules/
-
 # JIRA plugin
 atlassian-ide-plugin.xml
-
 # Crashlytics plugin (for Android Studio and IntelliJ)
 com_crashlytics_export_strings.xml
 crashlytics.properties
 crashlytics-build.properties
-
 # docs related
 docs/virtualenv/
-
 # if you use the installQuasar task
 lib
 # Medical project - generated storage
 pseudonymisation/storage/
-
 # Python
 __pycache__/
 *.py[cod]
 venv/
 .venv/
-
 # Environment variables and secrets
 .env
 .env.*
-!.env.examplepseudonymisation/storage/
+!.env.example
+pseudonymisation/storage/
+sync.db
+.pytest_cache/
+*.csv
+server.log
+pseudonymisation/storage/CASE-*/

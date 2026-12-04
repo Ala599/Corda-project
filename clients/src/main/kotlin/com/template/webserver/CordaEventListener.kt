@@ -48,7 +48,8 @@ class CordaEventListener(rpc: NodeRPCConnection) {
             "corda_tx_id" to stateAndRef.ref.txhash.toString(),
             "event_type" to "RECORD_REGISTERED",
             "timestamp" to s.createdAt.toString(),
-            "status" to s.status.name
+            "status" to s.status.name,
+            "off_chain_ref" to s.offChainRef
         ))
         logger.info("Event #{} for case {}", events.size, s.caseId)
     }

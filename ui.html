@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Preuves Corda–Hedera</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; }
+    body { max-width: 1050px; margin: 2rem auto; padding: 0 1rem; color: #17202a; }
+    h1 { margin-bottom: .25rem; }
+    .hint, #message { color: #52606d; }
+    form, .controls { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0; }
+    input { min-width: 230px; padding: .65rem; border: 1px solid #aab7b8; border-radius: 5px; }
+    button { padding: .65rem .9rem; border: 0; border-radius: 5px; background: #165d8f; color: white; cursor: pointer; }
+    button.secondary { background: #58636e; }
+    button:hover { filter: brightness(.9); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+    th, td { padding: .65rem; text-align: left; border-bottom: 1px solid #d5d8dc; }
+    th { background: #f2f4f4; }
+    .PUBLISHED { color: #176b3a; font-weight: 700; }
+    .PENDING { color: #9a6200; font-weight: 700; }
+    .FAILED { color: #a93226; font-weight: 700; }
+    pre { padding: 1rem; background: #f2f4f4; white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <h1>Preuves Corda–Hedera</h1>
+  <p class="hint">Recherche des preuves par identifiant pseudonymisé de dossier.</p>
+
+  <form id="search-form">
+    <label>case_id <input id="case-id" required autocomplete="off" placeholder="CASE-…"></label>
+    <button type="submit">Rechercher</button>
+  </form>
+  <div class="controls">
+    <label>Hash recalculé du fichier (facultatif)
+      <input id="offchain-hash" autocomplete="off" placeholder="SHA-256 hexadécimal">
+    </label>
+    <button id="verify-button" type="button">Vérifier</button>
+  </div>
+  <div class="controls">
+    <button id="outage-on" class="secondary" type="button">Panne Hedera : on</button>
+    <button id="outage-off" class="secondary" type="button">Panne Hedera : off</button>
+  </div>
+  <p id="message" role="status" aria-live="polite"></p>
+  <section id="verification" hidden>
+    <h2>Résultat de vérification</h2>
+    <pre id="verification-result"></pre>
+  </section>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Transaction Corda</th><th>Statut</th><th>Tentatives</th><th>Créée</th><th>Publiée</th><th>HashScan</th></tr>
+      </thead>
+      <tbody id="proof-rows"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const form = document.getElementById("search-form");
+    const caseInput = document.getElementById("case-id");
+    const offchainInput = document.getElementById("offchain-hash");
+    const message = document.getElementById("message");
+    const proofRows = document.getElementById("proof-rows");
+
+    function setMessage(value) { message.textContent = value; }
+
+    async function searchProofs(caseId) {
+      setMessage("Chargement des preuves…");
+      document.getElementById("verification").hidden = true;
+      proofRows.replaceChildren();
+      try {
+        const response = await fetch(`/proofs/${encodeURIComponent(caseId)}`);
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.detail || "Recherche impossible");
+        for (const proof of body) {
+          const row = document.createElement("tr");
+          for (const value of [proof.corda_tx_id, proof.status, proof.attempts, proof.created_at, proof.published_at || "—"]) {
+            const cell = document.createElement("td");
+            cell.textContent = value ?? "—";
+            if (value === proof.status) cell.className = proof.status;
+            row.append(cell);
+          }
+          const linkCell = document.createElement("td");
+          if (proof.hedera_topic && proof.hedera_seq) {
+            const link = document.createElement("a");
+            link.href = `https://hashscan.io/testnet/topic/${encodeURIComponent(proof.hedera_topic)}`;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = `Topic ${proof.hedera_topic} · séquence ${proof.hedera_seq}`;
+            linkCell.append(link);
+          } else {
+            linkCell.textContent = "Pas encore publiée";
+          }
+          row.append(linkCell);
+          proofRows.append(row);
+        }
+        setMessage(`${body.length} preuve(s) trouvée(s).`);
+      } catch (error) {
+        setMessage(error.message);
+      }
+    }
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      searchProofs(caseInput.value.trim());
+    });
+
+    document.getElementById("verify-button").addEventListener("click", async () => {
+      const caseId = caseInput.value.trim();
+      if (!caseId) { setMessage("Saisissez un case_id."); return; }
+      const query = new URLSearchParams();
+      const fileHash = offchainInput.value.trim();
+      if (fileHash) query.set("offchain_hash", fileHash);
+      try {
+        const suffix = query.size ? `?${query}` : "";
+        const response = await fetch(`/verify/${encodeURIComponent(caseId)}${suffix}`);
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.detail || "Vérification impossible");
+        document.getElementById("verification-result").textContent = JSON.stringify(body, null, 2);
+        document.getElementById("verification").hidden = false;
+        setMessage(`Résultat : ${body.status}`);
+      } catch (error) { setMessage(error.message); }
+    });
+
+    async function setOutage(state) {
+      try {
+        const response = await fetch(`/admin/outage/${state}`, { method: "POST" });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.detail || "Action impossible");
+        setMessage(`Panne Hedera ${body.outage ? "activée" : "désactivée"}.`);
+      } catch (error) { setMessage(error.message); }
+    }
+    document.getElementById("outage-on").addEventListener("click", () => setOutage("on"));
+    document.getElementById("outage-off").addEventListener("click", () => setOutage("off"));
+  </script>
+</body>
+</html>
